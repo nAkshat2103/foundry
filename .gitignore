@@ -1,0 +1,32 @@
+# Python
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+
+# Environment
+.env
+.env.*
+.env.example
+
+# Local project notes and agent instructions
+/docs/
+/AGENTS.md
+
+# Logs and local data
+*.log
+data/
+.recordings-tmp/
+
+# Editors and tooling
+.idea/
+.vscode/
+node_modules/
+
+# OS junk
+.DS_Store
+Thumbs.db

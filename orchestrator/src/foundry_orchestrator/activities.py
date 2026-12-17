@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from foundry_orchestrator.database import get_session_factory
+from foundry_orchestrator.github_issues import (
+    GitHubIssue,
+    GitHubIssueClient,
+    GitHubPullRequestNotSupportedError,
+    parse_github_issue_url,
+)
+from foundry_orchestrator.llm import LLMWrapper
+from foundry_orchestrator.models import AgentStepRecord, RunRecord
+from foundry_orchestrator.plans import TaskPlan, build_task_plan_request
+from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
+
+
+@activity.defn(name="record_run_started")
+def record_run_started(run_id: str, issue_url: str) -> None:
+    session_factory = get_session_factory()
+    with session_factory.begin() as session:
+        session.execute(
+            insert(RunRecord)
+            .values(id=run_id, issue_url=issue_url)
+            .on_conflict_do_nothing(index_elements=[RunRecord.id])
+        )
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="system",
+                step_key="run_started",
+                input_data={"issue_url": issue_url},
+                output_data=None,
+                tool_calls=[],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=None,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+
+
+@activity.defn(name="fetch_github_issue")
+def fetch_github_issue(run_id: str, issue_url: str) -> dict[str, Any]:
+    step_key = "github_issue_fetched"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_step is not None and existing_step.output_data is not None:
+            return existing_step.output_data
+
+    try:
+        issue_ref = parse_github_issue_url(issue_url)
+    except ValueError as exc:
+        raise ApplicationError(
+            str(exc), type="InvalidGitHubIssueUrl", non_retryable=True
+        ) from exc
+
+    try:
+        issue = GitHubIssueClient().get_issue(issue_ref)
+    except GitHubPullRequestNotSupportedError as exc:
+        raise ApplicationError(
+            str(exc), type="GitHubPullRequestNotSupported", non_retryable=True
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code < 500 and status_code != 429:
+            raise ApplicationError(
+                f"GitHub returned HTTP {status_code} for the issue URL",
+                type="GitHubIssueRequestRejected",
+                non_retryable=True,
+            ) from exc
+        raise
+    except ValidationError as exc:
+        raise ApplicationError(
+            "GitHub returned an invalid issue response",
+            type="InvalidGitHubIssueResponse",
+            non_retryable=True,
+        ) from exc
+
+    output_data = issue.model_dump(mode="json")
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="system",
+                step_key=step_key,
+                input_data={"issue_url": issue_url},
+                output_data=output_data,
+                tool_calls=[],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=None,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="generate_issue_spec")
+def generate_issue_spec(run_id: str) -> dict[str, Any]:
+    step_key = "issue_spec_generated"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_spec = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_spec is not None and existing_spec.output_data is not None:
+            return existing_spec.output_data
+
+        issue_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == "github_issue_fetched",
+            )
+        )
+        if issue_step is None or issue_step.output_data is None:
+            raise ApplicationError(
+                "Issue details must be fetched before spec generation",
+                type="GitHubIssueMissing",
+                non_retryable=True,
+            )
+
+        try:
+            issue = GitHubIssue.model_validate(issue_step.output_data)
+        except ValidationError as exc:
+            raise ApplicationError(
+                "Stored GitHub issue data is invalid",
+                type="InvalidStoredGitHubIssue",
+                non_retryable=True,
+            ) from exc
+
+    request = build_issue_spec_request(run_id, issue)
+    result = LLMWrapper().complete(request)
+    try:
+        spec = IssueSpec.model_validate_json(result.text)
+    except ValidationError as exc:
+        raise ApplicationError(
+            "The model response did not match the issue spec schema",
+            type="InvalidIssueSpecResponse",
+            non_retryable=True,
+        ) from exc
+
+    output_data = spec.model_dump(mode="json")
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="spec",
+                step_key=step_key,
+                input_data={
+                    "issue_title": issue.title,
+                    "issue_body": issue.body,
+                },
+                output_data=output_data,
+                tool_calls=[],
+                tokens_in=result.tokens_in,
+                tokens_out=result.tokens_out,
+                cost_usd=result.cost_usd,
+                latency_ms=result.latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="generate_task_plan")
+def generate_task_plan(run_id: str) -> dict[str, Any]:
+    step_key = "task_plan_generated"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_plan = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_plan is not None and existing_plan.output_data is not None:
+            return existing_plan.output_data
+
+        spec_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == "issue_spec_generated",
+            )
+        )
+        if spec_step is None or spec_step.output_data is None:
+            raise ApplicationError(
+                "An issue spec must exist before task planning",
+                type="IssueSpecMissing",
+                non_retryable=True,
+            )
+
+        try:
+            spec = IssueSpec.model_validate(spec_step.output_data)
+        except ValidationError as exc:
+            raise ApplicationError(
+                "Stored issue spec is invalid",
+                type="InvalidStoredIssueSpec",
+                non_retryable=True,
+            ) from exc
+
+    request = build_task_plan_request(run_id, spec)
+    result = LLMWrapper().complete(request)
+    try:
+        plan = TaskPlan.model_validate_json(result.text)
+    except ValidationError as exc:
+        raise ApplicationError(
+            "The model response did not match the task plan schema",
+            type="InvalidTaskPlanResponse",
+            non_retryable=True,
+        ) from exc
+
+    output_data = plan.model_dump(mode="json")
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="planner",
+                step_key=step_key,
+                input_data=spec.model_dump(mode="json"),
+                output_data=output_data,
+                tool_calls=[],
+                tokens_in=result.tokens_in,
+                tokens_out=result.tokens_out,
+                cost_usd=result.cost_usd,
+                latency_ms=result.latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data

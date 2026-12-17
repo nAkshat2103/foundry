@@ -1,0 +1,35 @@
+from datetime import timedelta
+from typing import Any, cast
+
+from temporalio import workflow
+
+
+@workflow.defn(name="FoundryRunWorkflow")
+class FoundryRunWorkflow:
+    @workflow.run
+    async def run(self, issue_url: str) -> dict[str, Any]:
+        await workflow.execute_activity(
+            "record_run_started",
+            args=[workflow.info().workflow_id, issue_url],
+            start_to_close_timeout=timedelta(seconds=30),
+        )
+        await workflow.execute_activity(
+            "fetch_github_issue",
+            args=[workflow.info().workflow_id, issue_url],
+            start_to_close_timeout=timedelta(seconds=30),
+        )
+        run_id = workflow.info().workflow_id
+        spec = await workflow.execute_activity(
+            "generate_issue_spec",
+            args=[run_id],
+            start_to_close_timeout=timedelta(minutes=2),
+        )
+        plan = await workflow.execute_activity(
+            "generate_task_plan",
+            args=[run_id],
+            start_to_close_timeout=timedelta(minutes=2),
+        )
+        return {
+            "spec": cast(dict[str, Any], spec),
+            "plan": cast(dict[str, Any], plan),
+        }
