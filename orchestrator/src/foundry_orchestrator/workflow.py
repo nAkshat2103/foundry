@@ -36,8 +36,14 @@ class FoundryRunWorkflow:
             start_to_close_timeout=timedelta(minutes=12),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
+        inventory = await workflow.execute_activity(
+            "inventory_github_workspace",
+            args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
+            start_to_close_timeout=timedelta(minutes=2),
+        )
         return {
             "spec": cast(dict[str, Any], spec),
             "plan": cast(dict[str, Any], plan),
             "workspace": cast(dict[str, Any], workspace),
+            "inventory": cast(dict[str, Any], inventory),
         }

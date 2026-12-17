@@ -19,6 +19,7 @@ from foundry_orchestrator.activities import (
 from foundry_orchestrator.database import get_session_factory
 from foundry_orchestrator.git_workspaces import GitWorkspace
 from foundry_orchestrator.github_issues import GitHubIssue, GitHubIssueRef
+from foundry_orchestrator.inventory import RepositoryFile, RepositoryInventory
 from foundry_orchestrator.llm import (
     LLMResult,
     recording_path,
@@ -148,8 +149,10 @@ def test_worker_executes_workflow_through_temporal(
         def prepare(self, requested_run_id: str, repository_url: str) -> GitWorkspace:
             assert requested_run_id == run_id
             assert repository_url == "https://github.com/example/project.git"
+            workspace_path = tmp_path / "workspaces" / run_id
+            workspace_path.mkdir(parents=True)
             return GitWorkspace(
-                workspace_path=tmp_path / "workspaces" / run_id,
+                workspace_path=workspace_path,
                 relative_path=f"workspaces/{run_id}",
                 branch=f"foundry/{run_id}",
                 commit="abc123",
@@ -159,6 +162,16 @@ def test_worker_executes_workflow_through_temporal(
     monkeypatch.setattr(
         "foundry_orchestrator.activities.GitWorktreeManager",
         FakeGitWorktreeManager,
+    )
+    inventory = RepositoryInventory(
+        file_count=1,
+        files=[RepositoryFile(path="README.md", language="markdown")],
+        language_counts={"markdown": 1},
+        truncated=False,
+    )
+    monkeypatch.setattr(
+        "foundry_orchestrator.activities.build_repository_inventory",
+        lambda workspace: inventory,
     )
     result = asyncio.run(execute_workflow(issue_url, task_queue, run_id))
 
@@ -172,6 +185,7 @@ def test_worker_executes_workflow_through_temporal(
                 "branch": f"foundry/{run_id}",
                 "commit": "abc123",
             },
+            "inventory": inventory.model_dump(mode="json"),
         }
         with get_session_factory()() as session:
             run = session.get(RunRecord, run_id)
@@ -186,6 +200,7 @@ def test_worker_executes_workflow_through_temporal(
                 "issue_spec_generated",
                 "task_plan_generated",
                 "github_workspace_prepared",
+                "repository_inventory_created",
             }
             issue_step = next(
                 step for step in steps if step.step_key == "github_issue_fetched"
@@ -216,6 +231,12 @@ def test_worker_executes_workflow_through_temporal(
                 step for step in steps if step.step_key == "github_workspace_prepared"
             )
             assert workspace_step.output_data == result["workspace"]
+            inventory_step = next(
+                step
+                for step in steps
+                if step.step_key == "repository_inventory_created"
+            )
+            assert inventory_step.output_data == result["inventory"]
     finally:
         with get_session_factory().begin() as session:
             session.execute(delete(RunRecord).where(RunRecord.id == run_id))

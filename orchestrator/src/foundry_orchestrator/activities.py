@@ -21,6 +21,7 @@ from foundry_orchestrator.github_issues import (
     GitHubPullRequestNotSupportedError,
     parse_github_issue_url,
 )
+from foundry_orchestrator.inventory import build_repository_inventory
 from foundry_orchestrator.llm import LLMWrapper
 from foundry_orchestrator.models import AgentStepRecord, RunRecord
 from foundry_orchestrator.plans import TaskPlan, build_task_plan_request
@@ -397,6 +398,62 @@ def prepare_github_workspace(run_id: str, issue_url: str) -> dict[str, Any]:
                         "action": "clone_or_fetch_and_add_worktree",
                     }
                 ],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="inventory_github_workspace")
+def inventory_github_workspace(run_id: str, relative_workspace: str) -> dict[str, Any]:
+    step_key = "repository_inventory_created"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_step is not None and existing_step.output_data is not None:
+            return existing_step.output_data
+
+    root_setting = os.environ.get("FOUNDRY_SANDBOX_ROOT")
+    if not root_setting:
+        raise ApplicationError(
+            "FOUNDRY_SANDBOX_ROOT must point to the approved workspace directory",
+            type="SandboxRootMissing",
+            non_retryable=True,
+        )
+    try:
+        approved_root = Path(root_setting).resolve(strict=True)
+        workspace = (approved_root / relative_workspace).resolve(strict=True)
+        workspace.relative_to(approved_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ApplicationError(
+            "Repository workspace must exist inside FOUNDRY_SANDBOX_ROOT",
+            type="SandboxWorkspaceUnavailable",
+            non_retryable=True,
+        ) from exc
+
+    started_at = time.monotonic()
+    inventory = build_repository_inventory(workspace)
+    latency_ms = int((time.monotonic() - started_at) * 1000)
+    output_data = inventory.model_dump(mode="json")
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="repository",
+                step_key=step_key,
+                input_data={"workspace": relative_workspace},
+                output_data=output_data,
+                tool_calls=[{"tool": "git", "arguments": ["ls-files", "-z"]}],
                 tokens_in=0,
                 tokens_out=0,
                 cost_usd=Decimal("0"),

@@ -13,8 +13,9 @@ The project is under active development. A separate Temporal sandbox-task workfl
 - A Docker executor with network disabled, 512 MB memory, 1 CPU, a process limit, a read-only container root, bounded output, and timeout cleanup.
 - A Temporal sandbox-task workflow and worker activity that persist task output and latency in PostgreSQL.
 - A shallow cache of each public GitHub repository and a separate `foundry/<run-id>` worktree branch for each run.
+- A bounded inventory of Git-tracked file paths and language counts, returned with the run result and stored in the audit log.
 
-Redis is not part of the local runtime. Private GitHub issues, repository indexing, executing planned tasks through the issue workflow, code changes, and pull request creation are not implemented yet.
+Redis is not part of the local runtime. Private GitHub issues, syntax-aware repository indexing and search, executing planned tasks through the issue workflow, code changes, and pull request creation are not implemented yet.
 
 ## Requirements
 
@@ -87,7 +88,7 @@ $run
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/runs/$($run.run_id)"
 ```
 
-The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, and workspace metadata. Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
+The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, workspace metadata, and `result.inventory` (tracked paths with language counts; capped at 2,000 files and 256 KiB of path text). Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
 
 ## Run checks
 
