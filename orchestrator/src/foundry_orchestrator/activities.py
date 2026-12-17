@@ -14,6 +14,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from foundry_orchestrator.database import get_session_factory
+from foundry_orchestrator.git_workspaces import GitWorktreeManager
 from foundry_orchestrator.github_issues import (
     GitHubIssue,
     GitHubIssueClient,
@@ -333,6 +334,69 @@ def execute_sandbox_task(request_data: dict[str, Any]) -> dict[str, Any]:
                 },
                 output_data=output_data,
                 tool_calls=[{"tool": "docker_sandbox", "arguments": request.command}],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="prepare_github_workspace")
+def prepare_github_workspace(run_id: str, issue_url: str) -> dict[str, Any]:
+    try:
+        issue_ref = parse_github_issue_url(issue_url)
+    except ValueError as exc:
+        raise ApplicationError(
+            str(exc), type="InvalidGitHubIssueUrl", non_retryable=True
+        ) from exc
+
+    step_key = "github_workspace_prepared"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_step is not None and existing_step.output_data is not None:
+            return existing_step.output_data
+
+    root_setting = os.environ.get("FOUNDRY_SANDBOX_ROOT")
+    if not root_setting:
+        raise ApplicationError(
+            "FOUNDRY_SANDBOX_ROOT must point to the approved workspace directory",
+            type="SandboxRootMissing",
+            non_retryable=True,
+        )
+    repository_url = f"https://github.com/{issue_ref.owner}/{issue_ref.repo}.git"
+    started_at = time.monotonic()
+    workspace = GitWorktreeManager(Path(root_setting)).prepare(run_id, repository_url)
+    latency_ms = int((time.monotonic() - started_at) * 1000)
+    output_data = {
+        "repository": f"{issue_ref.owner}/{issue_ref.repo}",
+        "workspace": workspace.relative_path,
+        "branch": workspace.branch,
+        "commit": workspace.commit,
+    }
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="workspace",
+                step_key=step_key,
+                input_data={"issue_url": issue_url},
+                output_data=output_data,
+                tool_calls=[
+                    {
+                        "tool": "git_worktree_manager",
+                        "action": "clone_or_fetch_and_add_worktree",
+                    }
+                ],
                 tokens_in=0,
                 tokens_out=0,
                 cost_usd=Decimal("0"),

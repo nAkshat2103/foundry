@@ -2,6 +2,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 from temporalio import workflow
+from temporalio.common import RetryPolicy
 
 
 @workflow.defn(name="FoundryRunWorkflow")
@@ -29,7 +30,14 @@ class FoundryRunWorkflow:
             args=[run_id],
             start_to_close_timeout=timedelta(minutes=2),
         )
+        workspace = await workflow.execute_activity(
+            "prepare_github_workspace",
+            args=[run_id, issue_url],
+            start_to_close_timeout=timedelta(minutes=12),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
         return {
             "spec": cast(dict[str, Any], spec),
             "plan": cast(dict[str, Any], plan),
+            "workspace": cast(dict[str, Any], workspace),
         }

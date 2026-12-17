@@ -17,9 +17,11 @@ from temporalio.worker import Worker
 
 from foundry_orchestrator.activities import (
     execute_sandbox_task,
+    prepare_github_workspace,
     record_run_started,
 )
 from foundry_orchestrator.database import get_session_factory
+from foundry_orchestrator.git_workspaces import GitWorkspace
 from foundry_orchestrator.models import AgentStepRecord, RunRecord
 from foundry_orchestrator.sandbox import SandboxResult
 from foundry_orchestrator.sandbox_workflow import FoundrySandboxTaskWorkflow
@@ -177,6 +179,53 @@ def test_activity_rejects_workspace_path_escape(
         )
 
     assert error.value.type == "InvalidSandboxTaskRequest"
+
+
+def test_workspace_activity_persists_relative_worktree_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_id = "run-workspace"
+    issue_url = "https://github.com/example/project/issues/21"
+    monkeypatch.setenv("FOUNDRY_SANDBOX_ROOT", str(tmp_path))
+    session_factory = FakeSessionFactory()
+    monkeypatch.setattr(
+        "foundry_orchestrator.activities.get_session_factory",
+        lambda: session_factory,
+    )
+    prepared = GitWorkspace(
+        workspace_path=tmp_path / "workspaces" / run_id,
+        relative_path=f"workspaces/{run_id}",
+        branch=f"foundry/{run_id}",
+        commit="abc123",
+    )
+
+    class FakeGitWorktreeManager:
+        def __init__(self, root: Path) -> None:
+            assert root == tmp_path
+
+        def prepare(self, requested_run_id: str, repository_url: str) -> GitWorkspace:
+            assert requested_run_id == run_id
+            assert repository_url == "https://github.com/example/project.git"
+            return prepared
+
+    monkeypatch.setattr(
+        "foundry_orchestrator.activities.GitWorktreeManager",
+        FakeGitWorktreeManager,
+    )
+
+    result = ActivityEnvironment().run(
+        prepare_github_workspace,
+        run_id,
+        issue_url,
+    )
+
+    assert result == {
+        "repository": "example/project",
+        "workspace": f"workspaces/{run_id}",
+        "branch": f"foundry/{run_id}",
+        "commit": "abc123",
+    }
+    assert session_factory.execute_count == 1
 
 
 def test_sandbox_activity_executes_through_temporal_and_persists(

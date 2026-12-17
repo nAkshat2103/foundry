@@ -14,12 +14,10 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from foundry_orchestrator.activities import (
-    fetch_github_issue,
-    generate_issue_spec,
-    generate_task_plan,
     record_run_started,
 )
 from foundry_orchestrator.database import get_session_factory
+from foundry_orchestrator.git_workspaces import GitWorkspace
 from foundry_orchestrator.github_issues import GitHubIssue, GitHubIssueRef
 from foundry_orchestrator.llm import (
     LLMResult,
@@ -32,6 +30,7 @@ from foundry_orchestrator.plans import (
     build_task_plan_request,
 )
 from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
+from foundry_orchestrator.worker import WORKER_ACTIVITIES
 from foundry_orchestrator.workflow import FoundryRunWorkflow
 
 
@@ -47,12 +46,7 @@ async def execute_workflow(
             client,
             task_queue=task_queue,
             activity_executor=activity_executor,
-            activities=[
-                record_run_started,
-                fetch_github_issue,
-                generate_issue_spec,
-                generate_task_plan,
-            ],
+            activities=list(WORKER_ACTIVITIES),
             workflows=[FoundryRunWorkflow],
         ):
             result = await client.execute_workflow(
@@ -146,12 +140,38 @@ def test_worker_executes_workflow_through_temporal(
         "foundry_orchestrator.activities.GitHubIssueClient",
         FakeGitHubIssueClient,
     )
+
+    class FakeGitWorktreeManager:
+        def __init__(self, root: Path) -> None:
+            assert root == tmp_path
+
+        def prepare(self, requested_run_id: str, repository_url: str) -> GitWorkspace:
+            assert requested_run_id == run_id
+            assert repository_url == "https://github.com/example/project.git"
+            return GitWorkspace(
+                workspace_path=tmp_path / "workspaces" / run_id,
+                relative_path=f"workspaces/{run_id}",
+                branch=f"foundry/{run_id}",
+                commit="abc123",
+            )
+
+    monkeypatch.setenv("FOUNDRY_SANDBOX_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "foundry_orchestrator.activities.GitWorktreeManager",
+        FakeGitWorktreeManager,
+    )
     result = asyncio.run(execute_workflow(issue_url, task_queue, run_id))
 
     try:
         assert result == {
             "spec": spec.model_dump(mode="json"),
             "plan": plan.model_dump(mode="json"),
+            "workspace": {
+                "repository": "example/project",
+                "workspace": f"workspaces/{run_id}",
+                "branch": f"foundry/{run_id}",
+                "commit": "abc123",
+            },
         }
         with get_session_factory()() as session:
             run = session.get(RunRecord, run_id)
@@ -165,6 +185,7 @@ def test_worker_executes_workflow_through_temporal(
                 "github_issue_fetched",
                 "issue_spec_generated",
                 "task_plan_generated",
+                "github_workspace_prepared",
             }
             issue_step = next(
                 step for step in steps if step.step_key == "github_issue_fetched"
@@ -191,6 +212,10 @@ def test_worker_executes_workflow_through_temporal(
             assert plan_step.output_data == plan.model_dump(mode="json")
             assert plan_step.tokens_in == 32
             assert plan_step.tokens_out == 24
+            workspace_step = next(
+                step for step in steps if step.step_key == "github_workspace_prepared"
+            )
+            assert workspace_step.output_data == result["workspace"]
     finally:
         with get_session_factory().begin() as session:
             session.execute(delete(RunRecord).where(RunRecord.id == run_id))

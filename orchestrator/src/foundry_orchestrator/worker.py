@@ -12,6 +12,7 @@ from foundry_orchestrator.activities import (
     fetch_github_issue,
     generate_issue_spec,
     generate_task_plan,
+    prepare_github_workspace,
     record_run_started,
 )
 from foundry_orchestrator.sandbox_workflow import FoundrySandboxTaskWorkflow
@@ -23,6 +24,7 @@ WORKER_ACTIVITIES = (
     fetch_github_issue,
     generate_issue_spec,
     generate_task_plan,
+    prepare_github_workspace,
     execute_sandbox_task,
 )
 

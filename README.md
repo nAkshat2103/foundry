@@ -2,7 +2,7 @@
 
 Foundry is an early-stage autonomous software factory for Python repositories. Given a public GitHub issue, it fetches the issue, uses Groq to create a typed specification and dependency-aware task plan, and records each step through a FastAPI and Temporal workflow backed by PostgreSQL.
 
-The project is under active development. A separate Temporal sandbox-task workflow can execute an explicit command in a constrained container, but the issue workflow does not yet check out a repository or execute its generated task plan.
+The project is under active development. A separate Temporal sandbox-task workflow can execute an explicit command in a constrained container, and issue runs prepare isolated Git worktrees. The issue workflow does not yet generate or execute a coder command.
 
 ## Current features
 
@@ -12,8 +12,9 @@ The project is under active development. A separate Temporal sandbox-task workfl
 - One Groq LLM wrapper, configured with the OpenAI Python client, with live and replay modes.
 - A Docker executor with network disabled, 512 MB memory, 1 CPU, a process limit, a read-only container root, bounded output, and timeout cleanup.
 - A Temporal sandbox-task workflow and worker activity that persist task output and latency in PostgreSQL.
+- A shallow cache of each public GitHub repository and a separate `foundry/<run-id>` worktree branch for each run.
 
-Redis is not part of the local runtime. Private GitHub issues, repository indexing, task execution through the workflow, code changes, and pull request creation are not implemented yet.
+Redis is not part of the local runtime. Private GitHub issues, repository indexing, executing planned tasks through the issue workflow, code changes, and pull request creation are not implemented yet.
 
 ## Requirements
 
@@ -36,6 +37,7 @@ FOUNDRY_LLM_MODEL=openai/gpt-oss-20b
 FOUNDRY_DB_PASSWORD=foundry-local-only
 FOUNDRY_DB_PORT=55432
 FOUNDRY_DATABASE_URL=postgresql+psycopg://foundry:foundry-local-only@127.0.0.1:55432/foundry
+FOUNDRY_SANDBOX_ROOT=../data/sandboxes
 '@ | Set-Content .env
 notepad .env
 ```
@@ -85,7 +87,7 @@ $run
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/runs/$($run.run_id)"
 ```
 
-The second command can be repeated while the workflow runs. A completed response includes `result.spec` and `result.plan`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
+The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, and workspace metadata. Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
 
 ## Run checks
 
