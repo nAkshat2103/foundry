@@ -6,8 +6,45 @@ import subprocess
 import threading
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class SandboxTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1, max_length=64)
+    command: list[str] = Field(min_length=1)
+    workspace: str = Field(min_length=1)
+    timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+    @field_validator("command")
+    @classmethod
+    def validate_command(cls, command: list[str]) -> list[str]:
+        if any(not part for part in command):
+            raise ValueError("command arguments must be non-empty")
+        return command
+
+    @model_validator(mode="after")
+    def validate_relative_workspace(self) -> SandboxTaskRequest:
+        posix_path = PurePosixPath(self.workspace)
+        windows_path = PureWindowsPath(self.workspace)
+        if (
+            not posix_path.parts
+            or not windows_path.parts
+            or posix_path.is_absolute()
+            or windows_path.is_absolute()
+            or windows_path.drive
+            or ".." in posix_path.parts
+            or ".." in windows_path.parts
+        ):
+            raise ValueError("workspace must be a relative path without traversal")
+        if "\x00" in self.workspace:
+            raise ValueError("workspace path cannot contain a null byte")
+        return self
 
 
 @dataclass(frozen=True)

@@ -2,7 +2,7 @@
 
 Foundry is an early-stage autonomous software factory for Python repositories. Given a public GitHub issue, it fetches the issue, uses Groq to create a typed specification and dependency-aware task plan, and records each step through a FastAPI and Temporal workflow backed by PostgreSQL.
 
-The project is under active development. The Docker sandbox executor is implemented as a standalone component, but the workflow does not execute planned tasks or open pull requests yet.
+The project is under active development. A separate Temporal sandbox-task workflow can execute an explicit command in a constrained container, but the issue workflow does not yet check out a repository or execute its generated task plan.
 
 ## Current features
 
@@ -11,6 +11,7 @@ The project is under active development. The Docker sandbox executor is implemen
 - PostgreSQL persistence for runs and audited agent steps.
 - One Groq LLM wrapper, configured with the OpenAI Python client, with live and replay modes.
 - A Docker executor with network disabled, 512 MB memory, 1 CPU, a process limit, a read-only container root, bounded output, and timeout cleanup.
+- A Temporal sandbox-task workflow and worker activity that persist task output and latency in PostgreSQL.
 
 Redis is not part of the local runtime. Private GitHub issues, repository indexing, task execution through the workflow, code changes, and pull request creation are not implemented yet.
 

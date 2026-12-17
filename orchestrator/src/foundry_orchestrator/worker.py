@@ -8,14 +8,23 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from foundry_orchestrator.activities import (
+    execute_sandbox_task,
     fetch_github_issue,
     generate_issue_spec,
     generate_task_plan,
     record_run_started,
 )
+from foundry_orchestrator.sandbox_workflow import FoundrySandboxTaskWorkflow
 from foundry_orchestrator.workflow import FoundryRunWorkflow
 
 TASK_QUEUE = "foundry"
+WORKER_ACTIVITIES = (
+    record_run_started,
+    fetch_github_issue,
+    generate_issue_spec,
+    generate_task_plan,
+    execute_sandbox_task,
+)
 
 
 async def run_worker() -> None:
@@ -28,13 +37,8 @@ async def run_worker() -> None:
             client,
             task_queue=TASK_QUEUE,
             activity_executor=activity_executor,
-            activities=[
-                record_run_started,
-                fetch_github_issue,
-                generate_issue_spec,
-                generate_task_plan,
-            ],
-            workflows=[FoundryRunWorkflow],
+            activities=list(WORKER_ACTIVITIES),
+            workflows=[FoundryRunWorkflow, FoundrySandboxTaskWorkflow],
         )
         await worker.run()
 

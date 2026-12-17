@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
+import time
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,6 +23,7 @@ from foundry_orchestrator.github_issues import (
 from foundry_orchestrator.llm import LLMWrapper
 from foundry_orchestrator.models import AgentStepRecord, RunRecord
 from foundry_orchestrator.plans import TaskPlan, build_task_plan_request
+from foundry_orchestrator.sandbox import SandboxExecutor, SandboxTaskRequest
 from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
 
 
@@ -247,6 +251,92 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
                 tokens_out=result.tokens_out,
                 cost_usd=result.cost_usd,
                 latency_ms=result.latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="execute_sandbox_task")
+def execute_sandbox_task(request_data: dict[str, Any]) -> dict[str, Any]:
+    try:
+        request = SandboxTaskRequest.model_validate(request_data)
+    except ValidationError as exc:
+        raise ApplicationError(
+            "Sandbox task request is invalid",
+            type="InvalidSandboxTaskRequest",
+            non_retryable=True,
+        ) from exc
+
+    step_key = f"sandbox_task_{request.task_id}"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == request.run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_step is not None and existing_step.output_data is not None:
+            return existing_step.output_data
+
+    root_setting = os.environ.get("FOUNDRY_SANDBOX_ROOT")
+    if not root_setting:
+        raise ApplicationError(
+            "FOUNDRY_SANDBOX_ROOT must point to the approved sandbox directory",
+            type="SandboxRootMissing",
+            non_retryable=True,
+        )
+    try:
+        approved_root = Path(root_setting).resolve(strict=True)
+        workspace = (approved_root / request.workspace).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ApplicationError(
+            "Sandbox root and workspace must exist before task execution",
+            type="SandboxPathUnavailable",
+            non_retryable=True,
+        ) from exc
+    try:
+        workspace.relative_to(approved_root)
+    except ValueError as exc:
+        raise ApplicationError(
+            "Sandbox workspace must remain inside FOUNDRY_SANDBOX_ROOT",
+            type="SandboxWorkspaceOutsideRoot",
+            non_retryable=True,
+        ) from exc
+
+    started_at = time.monotonic()
+    result = SandboxExecutor(approved_root).run(
+        request.command,
+        workspace,
+        timeout_seconds=request.timeout_seconds,
+    )
+    latency_ms = int((time.monotonic() - started_at) * 1000)
+    output_data = {
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "timed_out": result.timed_out,
+    }
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=request.run_id,
+                agent="sandbox",
+                step_key=step_key,
+                input_data={
+                    "task_id": request.task_id,
+                    "command": request.command,
+                    "workspace": request.workspace,
+                    "timeout_seconds": request.timeout_seconds,
+                },
+                output_data=output_data,
+                tool_calls=[{"tool": "docker_sandbox", "arguments": request.command}],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=latency_ms,
             )
             .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
         )
