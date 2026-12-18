@@ -115,6 +115,7 @@ def test_worker_executes_workflow_through_temporal(
                 description="Agree on the public interface.",
                 depends_on=[],
                 target_files=["src/main.py"],
+                target_symbols=[],
             ),
             PlanTask(
                 task_id="implement",
@@ -122,11 +123,12 @@ def test_worker_executes_workflow_through_temporal(
                 description="Build the requested feature.",
                 depends_on=["define-contract"],
                 target_files=["src/main.py", "tests/test_main.py"],
+                target_symbols=[],
             ),
         ]
     )
     candidate_paths = planner_file_candidates(inventory)
-    plan_request = build_task_plan_request(run_id, spec, candidate_paths)
+    plan_request = build_task_plan_request(run_id, spec, candidate_paths, [])
     plan_path = recording_path(plan_request, tmp_path)
     plan_path.write_text(
         LLMResult(

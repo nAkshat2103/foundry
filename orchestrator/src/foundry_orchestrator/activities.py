@@ -32,8 +32,13 @@ from foundry_orchestrator.plans import (
     TaskPlan,
     build_task_plan_request,
     validate_task_plan_paths,
+    validate_task_plan_symbols,
 )
-from foundry_orchestrator.python_map import build_python_repository_map
+from foundry_orchestrator.python_map import (
+    PythonRepositoryMap,
+    build_python_repository_map,
+    planner_symbol_candidates,
+)
 from foundry_orchestrator.sandbox import SandboxExecutor, SandboxTaskRequest
 from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
 
@@ -201,7 +206,7 @@ def generate_issue_spec(run_id: str) -> dict[str, Any]:
 
 
 @activity.defn(name="generate_task_plan")
-def generate_task_plan(run_id: str) -> dict[str, Any]:
+def generate_task_plan(run_id: str, use_symbol_context: bool = False) -> dict[str, Any]:
     step_key = "task_plan_generated"
     session_factory = get_session_factory()
     with session_factory() as session:
@@ -232,11 +237,27 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
                 AgentStepRecord.step_key == "repository_inventory_created",
             )
         )
+        python_map_step = (
+            session.scalar(
+                select(AgentStepRecord).where(
+                    AgentStepRecord.run_id == run_id,
+                    AgentStepRecord.step_key == "python_repository_mapped",
+                )
+            )
+            if use_symbol_context
+            else None
+        )
         try:
             spec = IssueSpec.model_validate(spec_step.output_data)
             inventory = (
                 RepositoryInventory.model_validate(inventory_step.output_data)
                 if inventory_step is not None and inventory_step.output_data is not None
+                else None
+            )
+            repository_map = (
+                PythonRepositoryMap.model_validate(python_map_step.output_data)
+                if python_map_step is not None
+                and python_map_step.output_data is not None
                 else None
             )
         except ValidationError as exc:
@@ -247,7 +268,16 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
             ) from exc
 
     candidate_paths = planner_file_candidates(inventory) if inventory else []
-    request = build_task_plan_request(run_id, spec, candidate_paths)
+    if use_symbol_context and repository_map is None:
+        raise ApplicationError(
+            "Python map missing", type="PythonRepositoryMapMissing", non_retryable=True
+        )
+    candidate_symbols = (
+        planner_symbol_candidates(repository_map, candidate_paths)
+        if repository_map
+        else []
+    )
+    request = build_task_plan_request(run_id, spec, candidate_paths, candidate_symbols)
     result = LLMWrapper().complete(request)
     try:
         plan = TaskPlan.model_validate_json(result.text)
@@ -260,9 +290,10 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
 
     try:
         validate_task_plan_paths(plan, candidate_paths)
+        validate_task_plan_symbols(plan, candidate_symbols)
     except ValueError as exc:
         raise ApplicationError(
-            "The task plan referenced file paths outside the supplied candidates",
+            "The task plan referenced paths or symbols outside supplied candidates",
             type="InvalidTaskPlanPaths",
             non_retryable=True,
         ) from exc
@@ -278,6 +309,9 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
                 input_data={
                     "spec": spec.model_dump(mode="json"),
                     "candidate_paths": candidate_paths,
+                    "candidate_symbols": [
+                        item.model_dump(mode="json") for item in candidate_symbols
+                    ],
                 },
                 output_data=output_data,
                 tool_calls=[],

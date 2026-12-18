@@ -10,6 +10,8 @@ MAX_PYTHON_MAP_FILES = 100
 MAX_PYTHON_FILE_BYTES = 128 * 1024
 MAX_PYTHON_MAP_BYTES = 2 * 1024 * 1024
 MAX_SYMBOLS_PER_FILE = 100
+MAX_PLANNER_SYMBOL_CANDIDATES = 120
+MAX_PLANNER_SYMBOL_PATH_BYTES = 10 * 1024
 
 _PYTHON_LANGUAGE = Language(tree_sitter_python.language())
 
@@ -40,6 +42,38 @@ class PythonRepositoryMap(BaseModel):
     scanned_file_count: int
     files: list[PythonFileMap]
     truncated: bool
+
+
+class PlannerSymbolCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    kind: str
+    name: str
+    line: int
+    end_line: int
+
+
+def planner_symbol_candidates(
+    repository_map: PythonRepositoryMap, candidate_paths: list[str]
+) -> list[PlannerSymbolCandidate]:
+    files_by_path = {file.path: file for file in repository_map.files}
+    candidates: list[PlannerSymbolCandidate] = []
+    path_bytes = 0
+    for path in candidate_paths:
+        file_map = files_by_path.get(path)
+        if file_map is None:
+            continue
+        for symbol in file_map.symbols:
+            candidate = PlannerSymbolCandidate(path=path, **symbol.model_dump())
+            candidate_size = len(candidate.model_dump_json().encode("utf-8"))
+            if len(candidates) >= MAX_PLANNER_SYMBOL_CANDIDATES:
+                return candidates
+            if path_bytes + candidate_size > MAX_PLANNER_SYMBOL_PATH_BYTES:
+                return candidates
+            candidates.append(candidate)
+            path_bytes += candidate_size
+    return candidates
 
 
 def _name(node: Node, source: bytes) -> str | None:

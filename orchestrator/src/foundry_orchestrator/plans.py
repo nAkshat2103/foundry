@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from foundry_orchestrator.llm import LLMRequest
+from foundry_orchestrator.python_map import PlannerSymbolCandidate
 from foundry_orchestrator.specs import IssueSpec
 
 
@@ -17,6 +18,7 @@ class PlanTask(BaseModel):
     description: str
     depends_on: list[str]
     target_files: list[str]
+    target_symbols: list[PlannerSymbolCandidate]
 
 
 class TaskPlan(BaseModel):
@@ -71,7 +73,10 @@ class TaskPlan(BaseModel):
 
 
 def build_task_plan_request(
-    run_id: str, spec: IssueSpec, candidate_paths: list[str]
+    run_id: str,
+    spec: IssueSpec,
+    candidate_paths: list[str],
+    candidate_symbols: list[PlannerSymbolCandidate],
 ) -> LLMRequest:
     return LLMRequest(
         run_id=run_id,
@@ -81,11 +86,20 @@ def build_task_plan_request(
             "Use stable unique task IDs and list prerequisite task IDs in "
             "depends_on. For each task, provide target_files using only paths "
             "from the supplied candidate path list; use an empty list when no "
-            "candidate applies. Make tasks independently understandable."
+            "candidate applies. For target_symbols, select only exact symbol "
+            "objects from the supplied symbol list; use an empty list when no "
+            "symbol applies. Make tasks independently understandable."
         ),
         user_prompt=(
             f"Issue spec:\n{json.dumps(spec.model_dump(mode='json'), indent=2)}\n\n"
-            f"Candidate repository paths:\n{json.dumps(candidate_paths, indent=2)}"
+            f"Candidate repository paths:\n{json.dumps(candidate_paths, indent=2)}\n\n"
+            "Candidate repository symbols:\n"
+            f"{
+                json.dumps(
+                    [item.model_dump(mode='json') for item in candidate_symbols],
+                    indent=2,
+                )
+            }"
         ),
         response_schema=TaskPlan.model_json_schema(),
         response_schema_name="task_plan",
@@ -99,3 +113,15 @@ def validate_task_plan_paths(plan: TaskPlan, candidate_paths: list[str]) -> None
         path not in available_paths for task in plan.tasks for path in task.target_files
     ):
         raise ValueError("task target paths must come from the supplied candidates")
+
+
+def validate_task_plan_symbols(
+    plan: TaskPlan, candidate_symbols: list[PlannerSymbolCandidate]
+) -> None:
+    available_symbols = {item.model_dump_json() for item in candidate_symbols}
+    if any(
+        symbol.model_dump_json() not in available_symbols
+        for task in plan.tasks
+        for symbol in task.target_symbols
+    ):
+        raise ValueError("task target symbols must come from the supplied candidates")

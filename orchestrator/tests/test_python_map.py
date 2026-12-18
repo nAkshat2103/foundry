@@ -5,7 +5,10 @@ from pathlib import Path
 import pytest
 
 from foundry_orchestrator import python_map as python_map_module
-from foundry_orchestrator.python_map import build_python_repository_map
+from foundry_orchestrator.python_map import (
+    build_python_repository_map,
+    planner_symbol_candidates,
+)
 
 
 def test_python_map_extracts_classes_functions_methods_and_line_numbers(
@@ -88,3 +91,25 @@ def test_python_map_marks_symbol_cap(
 
     assert [symbol.name for symbol in result.files[0].symbols] == ["first"]
     assert result.files[0].symbols_truncated is True
+
+
+def test_planner_symbol_candidates_follow_file_order_and_obey_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / "a.py").write_text(
+        "class Alpha:\n    def run(self): pass\n", encoding="utf-8"
+    )
+    (workspace / "b.py").write_text("def helper(): pass\n", encoding="utf-8")
+    repository_map = build_python_repository_map(workspace, ["a.py", "b.py"])
+
+    selected = planner_symbol_candidates(repository_map, ["b.py", "a.py"])
+
+    assert [(item.path, item.name) for item in selected] == [
+        ("b.py", "helper"),
+        ("a.py", "Alpha"),
+        ("a.py", "Alpha.run"),
+    ]
+    monkeypatch.setattr(python_map_module, "MAX_PLANNER_SYMBOL_CANDIDATES", 1)
+    assert len(planner_symbol_candidates(repository_map, ["a.py", "b.py"])) == 1

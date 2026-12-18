@@ -45,11 +45,18 @@ class FoundryRunWorkflow:
                 )
             else:
                 python_map = None
-            plan = await workflow.execute_activity(
-                "generate_task_plan",
-                args=[run_id],
-                start_to_close_timeout=timedelta(minutes=2),
-            )
+            if workflow.patched("planner-receives-symbol-context"):
+                plan = await workflow.execute_activity(
+                    "generate_task_plan",
+                    args=[run_id, True],
+                    start_to_close_timeout=timedelta(minutes=2),
+                )
+            else:
+                plan = await workflow.execute_activity(
+                    "generate_task_plan",
+                    args=[run_id],
+                    start_to_close_timeout=timedelta(minutes=2),
+                )
         else:
             plan = await workflow.execute_activity(
                 "generate_task_plan",
