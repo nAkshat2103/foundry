@@ -19,7 +19,11 @@ from foundry_orchestrator.activities import (
 from foundry_orchestrator.database import get_session_factory
 from foundry_orchestrator.git_workspaces import GitWorkspace
 from foundry_orchestrator.github_issues import GitHubIssue, GitHubIssueRef
-from foundry_orchestrator.inventory import RepositoryFile, RepositoryInventory
+from foundry_orchestrator.inventory import (
+    RepositoryFile,
+    RepositoryInventory,
+    planner_file_candidates,
+)
 from foundry_orchestrator.llm import (
     LLMResult,
     recording_path,
@@ -79,6 +83,16 @@ def test_worker_executes_workflow_through_temporal(
         acceptance_criteria=["The feature works."],
         open_questions=[],
     )
+    inventory = RepositoryInventory(
+        file_count=3,
+        files=[
+            RepositoryFile(path="README.md", language="markdown"),
+            RepositoryFile(path="src/main.py", language="python"),
+            RepositoryFile(path="tests/test_main.py", language="python"),
+        ],
+        language_counts={"markdown": 1, "python": 2},
+        truncated=False,
+    )
     request = build_issue_spec_request(run_id, fetched_issue)
     path = recording_path(request, tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,16 +114,19 @@ def test_worker_executes_workflow_through_temporal(
                 title="Define the contract",
                 description="Agree on the public interface.",
                 depends_on=[],
+                target_files=["src/main.py"],
             ),
             PlanTask(
                 task_id="implement",
                 title="Implement the behavior",
                 description="Build the requested feature.",
                 depends_on=["define-contract"],
+                target_files=["src/main.py", "tests/test_main.py"],
             ),
         ]
     )
-    plan_request = build_task_plan_request(run_id, spec)
+    candidate_paths = planner_file_candidates(inventory)
+    plan_request = build_task_plan_request(run_id, spec, candidate_paths)
     plan_path = recording_path(plan_request, tmp_path)
     plan_path.write_text(
         LLMResult(
@@ -162,12 +179,6 @@ def test_worker_executes_workflow_through_temporal(
     monkeypatch.setattr(
         "foundry_orchestrator.activities.GitWorktreeManager",
         FakeGitWorktreeManager,
-    )
-    inventory = RepositoryInventory(
-        file_count=1,
-        files=[RepositoryFile(path="README.md", language="markdown")],
-        language_counts={"markdown": 1},
-        truncated=False,
     )
     monkeypatch.setattr(
         "foundry_orchestrator.activities.build_repository_inventory",

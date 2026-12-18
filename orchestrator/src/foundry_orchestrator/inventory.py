@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict
 
 MAX_INVENTORY_FILES = 2_000
 MAX_INVENTORY_PATH_BYTES = 256 * 1024
+MAX_PLANNER_CANDIDATE_FILES = 80
+MAX_PLANNER_CANDIDATE_PATH_BYTES = 8 * 1024
 
 _LANGUAGES = {
     ".py": "python",
@@ -56,6 +58,42 @@ class RepositoryInventory(BaseModel):
 
 def classify_language(path: str) -> str:
     return _LANGUAGES.get(Path(path).suffix.lower(), "other")
+
+
+def planner_file_candidates(inventory: RepositoryInventory) -> list[str]:
+    excluded_directories = {".venv", "build", "dist", "vendor"}
+    python_paths = [
+        item.path
+        for item in inventory.files
+        if item.language == "python"
+        and not excluded_directories.intersection(
+            part.lower() for part in Path(item.path).parts
+        )
+    ]
+    root_context_paths = [
+        item.path
+        for item in inventory.files
+        if item.path.lower() in {"readme.md", "pyproject.toml", "setup.cfg", "tox.ini"}
+    ]
+
+    def priority(path: str) -> tuple[int, str]:
+        parts = Path(path).parts
+        if any(part.lower() in {"test", "tests"} for part in parts):
+            return (1, path)
+        return (0, path)
+
+    ordered = sorted(set(python_paths), key=priority) + sorted(set(root_context_paths))
+    candidates: list[str] = []
+    path_bytes = 0
+    for path in ordered:
+        encoded_size = len(path.encode("utf-8"))
+        if len(candidates) >= MAX_PLANNER_CANDIDATE_FILES:
+            break
+        if path_bytes + encoded_size > MAX_PLANNER_CANDIDATE_PATH_BYTES:
+            break
+        candidates.append(path)
+        path_bytes += encoded_size
+    return candidates
 
 
 def build_repository_inventory(workspace: Path) -> RepositoryInventory:

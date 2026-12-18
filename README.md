@@ -1,13 +1,13 @@
 # Foundry
 
-Foundry is an early-stage autonomous software factory for Python repositories. Given a public GitHub issue, it fetches the issue, uses Groq to create a typed specification and dependency-aware task plan, and records each step through a FastAPI and Temporal workflow backed by PostgreSQL.
+Foundry is an early-stage autonomous software factory for Python repositories. Given a public GitHub issue, it fetches the issue, uses Groq to create a typed specification and a dependency-aware task plan with candidate file paths, and records each step through a FastAPI and Temporal workflow backed by PostgreSQL.
 
 The project is under active development. A separate Temporal sandbox-task workflow can execute an explicit command in a constrained container, and issue runs prepare isolated Git worktrees. The issue workflow does not yet generate or execute a coder command.
 
 ## Current features
 
 - FastAPI endpoints to start a run and retrieve its status and result.
-- One Temporal worker process that fetches public GitHub issues and generates a typed issue specification and task DAG.
+- One Temporal worker process that fetches public GitHub issues, generates a typed issue specification, inventories the repository, and creates a task DAG with candidate file paths.
 - PostgreSQL persistence for runs and audited agent steps.
 - One Groq LLM wrapper, configured with the OpenAI Python client, with live and replay modes.
 - A Docker executor with network disabled, 512 MB memory, 1 CPU, a process limit, a read-only container root, bounded output, and timeout cleanup.
@@ -88,7 +88,7 @@ $run
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/runs/$($run.run_id)"
 ```
 
-The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, workspace metadata, and `result.inventory` (tracked paths with language counts; capped at 2,000 files and 256 KiB of path text). Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
+The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, workspace metadata, and `result.inventory` (tracked paths with language counts; capped at 2,000 files and 256 KiB of path text). Planner tasks include `target_files`, selected only from a smaller list of Python source/test and root project context paths, capped at 80 paths and 8 KiB. This list supplies file locations only; the planner does not yet inspect file contents or use semantic code search. Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
 
 ## Run checks
 

@@ -9,8 +9,11 @@ import pytest
 
 from foundry_orchestrator import inventory as inventory_module
 from foundry_orchestrator.inventory import (
+    RepositoryFile,
+    RepositoryInventory,
     build_repository_inventory,
     classify_language,
+    planner_file_candidates,
 )
 
 
@@ -19,6 +22,31 @@ def test_classifies_common_source_and_config_files() -> None:
     assert classify_language("web/App.tsx") == "typescript"
     assert classify_language("config/pyproject.toml") == "toml"
     assert classify_language("assets/logo.svg") == "other"
+
+
+def test_planner_candidates_prioritize_python_files_and_obey_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inventory = RepositoryInventory(
+        file_count=4,
+        files=[
+            RepositoryFile(path="README.md", language="markdown"),
+            RepositoryFile(path="src/app.py", language="python"),
+            RepositoryFile(path="tests/test_app.py", language="python"),
+            RepositoryFile(path="web/app.ts", language="typescript"),
+        ],
+        language_counts={"markdown": 1, "python": 2, "typescript": 1},
+        truncated=False,
+    )
+
+    assert planner_file_candidates(inventory) == [
+        "src/app.py",
+        "tests/test_app.py",
+        "README.md",
+    ]
+
+    monkeypatch.setattr(inventory_module, "MAX_PLANNER_CANDIDATE_FILES", 1)
+    assert planner_file_candidates(inventory) == ["src/app.py"]
 
 
 def test_inventory_lists_only_tracked_files_and_respects_cap(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -15,6 +16,7 @@ class PlanTask(BaseModel):
     title: str
     description: str
     depends_on: list[str]
+    target_files: list[str]
 
 
 class TaskPlan(BaseModel):
@@ -34,6 +36,15 @@ class TaskPlan(BaseModel):
         for task in self.tasks:
             if not task.task_id.strip():
                 raise ValueError("task IDs cannot be blank")
+            if len(task.target_files) != len(set(task.target_files)):
+                raise ValueError("target file paths must be unique within a task")
+            if any(
+                not path.strip()
+                or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts
+                for path in task.target_files
+            ):
+                raise ValueError("target file paths must be safe relative paths")
             for dependency in task.depends_on:
                 if dependency not in tasks_by_id:
                     raise ValueError(f"unknown dependency {dependency!r}")
@@ -59,20 +70,32 @@ class TaskPlan(BaseModel):
         return self
 
 
-def build_task_plan_request(run_id: str, spec: IssueSpec) -> LLMRequest:
+def build_task_plan_request(
+    run_id: str, spec: IssueSpec, candidate_paths: list[str]
+) -> LLMRequest:
     return LLMRequest(
         run_id=run_id,
         step_key="task_plan_generated",
         system_prompt=(
             "Turn the supplied issue spec into a small actionable task plan. "
             "Use stable unique task IDs and list prerequisite task IDs in "
-            "depends_on. Do not suggest file paths because repository contents "
-            "were not provided. Make tasks independently understandable."
+            "depends_on. For each task, provide target_files using only paths "
+            "from the supplied candidate path list; use an empty list when no "
+            "candidate applies. Make tasks independently understandable."
         ),
         user_prompt=(
-            f"Issue spec:\n{json.dumps(spec.model_dump(mode='json'), indent=2)}"
+            f"Issue spec:\n{json.dumps(spec.model_dump(mode='json'), indent=2)}\n\n"
+            f"Candidate repository paths:\n{json.dumps(candidate_paths, indent=2)}"
         ),
         response_schema=TaskPlan.model_json_schema(),
         response_schema_name="task_plan",
         max_completion_tokens=800,
     )
+
+
+def validate_task_plan_paths(plan: TaskPlan, candidate_paths: list[str]) -> None:
+    available_paths = set(candidate_paths)
+    if any(
+        path not in available_paths for task in plan.tasks for path in task.target_files
+    ):
+        raise ValueError("task target paths must come from the supplied candidates")

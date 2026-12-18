@@ -25,22 +25,40 @@ class FoundryRunWorkflow:
             args=[run_id],
             start_to_close_timeout=timedelta(minutes=2),
         )
-        plan = await workflow.execute_activity(
-            "generate_task_plan",
-            args=[run_id],
-            start_to_close_timeout=timedelta(minutes=2),
-        )
-        workspace = await workflow.execute_activity(
-            "prepare_github_workspace",
-            args=[run_id, issue_url],
-            start_to_close_timeout=timedelta(minutes=12),
-            retry_policy=RetryPolicy(maximum_attempts=3),
-        )
-        inventory = await workflow.execute_activity(
-            "inventory_github_workspace",
-            args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
-            start_to_close_timeout=timedelta(minutes=2),
-        )
+        if workflow.patched("planner-receives-repository-paths"):
+            workspace = await workflow.execute_activity(
+                "prepare_github_workspace",
+                args=[run_id, issue_url],
+                start_to_close_timeout=timedelta(minutes=12),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+            inventory = await workflow.execute_activity(
+                "inventory_github_workspace",
+                args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
+                start_to_close_timeout=timedelta(minutes=2),
+            )
+            plan = await workflow.execute_activity(
+                "generate_task_plan",
+                args=[run_id],
+                start_to_close_timeout=timedelta(minutes=2),
+            )
+        else:
+            plan = await workflow.execute_activity(
+                "generate_task_plan",
+                args=[run_id],
+                start_to_close_timeout=timedelta(minutes=2),
+            )
+            workspace = await workflow.execute_activity(
+                "prepare_github_workspace",
+                args=[run_id, issue_url],
+                start_to_close_timeout=timedelta(minutes=12),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+            inventory = await workflow.execute_activity(
+                "inventory_github_workspace",
+                args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
+                start_to_close_timeout=timedelta(minutes=2),
+            )
         return {
             "spec": cast(dict[str, Any], spec),
             "plan": cast(dict[str, Any], plan),

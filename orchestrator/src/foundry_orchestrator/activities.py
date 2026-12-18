@@ -21,10 +21,18 @@ from foundry_orchestrator.github_issues import (
     GitHubPullRequestNotSupportedError,
     parse_github_issue_url,
 )
-from foundry_orchestrator.inventory import build_repository_inventory
+from foundry_orchestrator.inventory import (
+    RepositoryInventory,
+    build_repository_inventory,
+    planner_file_candidates,
+)
 from foundry_orchestrator.llm import LLMWrapper
 from foundry_orchestrator.models import AgentStepRecord, RunRecord
-from foundry_orchestrator.plans import TaskPlan, build_task_plan_request
+from foundry_orchestrator.plans import (
+    TaskPlan,
+    build_task_plan_request,
+    validate_task_plan_paths,
+)
 from foundry_orchestrator.sandbox import SandboxExecutor, SandboxTaskRequest
 from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
 
@@ -217,17 +225,28 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
                 type="IssueSpecMissing",
                 non_retryable=True,
             )
-
+        inventory_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == "repository_inventory_created",
+            )
+        )
         try:
             spec = IssueSpec.model_validate(spec_step.output_data)
+            inventory = (
+                RepositoryInventory.model_validate(inventory_step.output_data)
+                if inventory_step is not None and inventory_step.output_data is not None
+                else None
+            )
         except ValidationError as exc:
             raise ApplicationError(
-                "Stored issue spec is invalid",
-                type="InvalidStoredIssueSpec",
+                "Stored issue spec or repository inventory is invalid",
+                type="InvalidStoredPlanningContext",
                 non_retryable=True,
             ) from exc
 
-    request = build_task_plan_request(run_id, spec)
+    candidate_paths = planner_file_candidates(inventory) if inventory else []
+    request = build_task_plan_request(run_id, spec, candidate_paths)
     result = LLMWrapper().complete(request)
     try:
         plan = TaskPlan.model_validate_json(result.text)
@@ -235,6 +254,15 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
         raise ApplicationError(
             "The model response did not match the task plan schema",
             type="InvalidTaskPlanResponse",
+            non_retryable=True,
+        ) from exc
+
+    try:
+        validate_task_plan_paths(plan, candidate_paths)
+    except ValueError as exc:
+        raise ApplicationError(
+            "The task plan referenced file paths outside the supplied candidates",
+            type="InvalidTaskPlanPaths",
             non_retryable=True,
         ) from exc
 
@@ -246,7 +274,10 @@ def generate_task_plan(run_id: str) -> dict[str, Any]:
                 run_id=run_id,
                 agent="planner",
                 step_key=step_key,
-                input_data=spec.model_dump(mode="json"),
+                input_data={
+                    "spec": spec.model_dump(mode="json"),
+                    "candidate_paths": candidate_paths,
+                },
                 output_data=output_data,
                 tool_calls=[],
                 tokens_in=result.tokens_in,
