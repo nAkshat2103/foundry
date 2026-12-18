@@ -33,6 +33,7 @@ from foundry_orchestrator.plans import (
     build_task_plan_request,
     validate_task_plan_paths,
 )
+from foundry_orchestrator.python_map import build_python_repository_map
 from foundry_orchestrator.sandbox import SandboxExecutor, SandboxTaskRequest
 from foundry_orchestrator.specs import IssueSpec, build_issue_spec_request
 
@@ -485,6 +486,83 @@ def inventory_github_workspace(run_id: str, relative_workspace: str) -> dict[str
                 input_data={"workspace": relative_workspace},
                 output_data=output_data,
                 tool_calls=[{"tool": "git", "arguments": ["ls-files", "-z"]}],
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=Decimal("0"),
+                latency_ms=latency_ms,
+            )
+            .on_conflict_do_nothing(constraint="uq_agent_steps_run_step")
+        )
+    return output_data
+
+
+@activity.defn(name="map_python_repository")
+def map_python_repository(run_id: str, relative_workspace: str) -> dict[str, Any]:
+    step_key = "python_repository_mapped"
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        existing_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == step_key,
+            )
+        )
+        if existing_step is not None and existing_step.output_data is not None:
+            return existing_step.output_data
+        inventory_step = session.scalar(
+            select(AgentStepRecord).where(
+                AgentStepRecord.run_id == run_id,
+                AgentStepRecord.step_key == "repository_inventory_created",
+            )
+        )
+        if inventory_step is None or inventory_step.output_data is None:
+            raise ApplicationError(
+                "A repository inventory must exist before Python mapping",
+                type="RepositoryInventoryMissing",
+                non_retryable=True,
+            )
+        try:
+            inventory = RepositoryInventory.model_validate(inventory_step.output_data)
+        except ValidationError as exc:
+            raise ApplicationError(
+                "Stored repository inventory is invalid",
+                type="InvalidStoredRepositoryInventory",
+                non_retryable=True,
+            ) from exc
+
+    root_setting = os.environ.get("FOUNDRY_SANDBOX_ROOT")
+    if not root_setting:
+        raise ApplicationError(
+            "FOUNDRY_SANDBOX_ROOT must point to the approved workspace directory",
+            type="SandboxRootMissing",
+            non_retryable=True,
+        )
+    try:
+        approved_root = Path(root_setting).resolve(strict=True)
+        workspace = (approved_root / relative_workspace).resolve(strict=True)
+        workspace.relative_to(approved_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ApplicationError(
+            "Repository workspace must exist inside FOUNDRY_SANDBOX_ROOT",
+            type="SandboxWorkspaceUnavailable",
+            non_retryable=True,
+        ) from exc
+
+    python_paths = [item.path for item in inventory.files if item.language == "python"]
+    started_at = time.monotonic()
+    repository_map = build_python_repository_map(workspace, python_paths)
+    latency_ms = int((time.monotonic() - started_at) * 1000)
+    output_data = repository_map.model_dump(mode="json")
+    with session_factory.begin() as session:
+        session.execute(
+            insert(AgentStepRecord)
+            .values(
+                run_id=run_id,
+                agent="repository",
+                step_key=step_key,
+                input_data={"workspace": relative_workspace},
+                output_data=output_data,
+                tool_calls=[{"tool": "tree_sitter", "language": "python"}],
                 tokens_in=0,
                 tokens_out=0,
                 cost_usd=Decimal("0"),

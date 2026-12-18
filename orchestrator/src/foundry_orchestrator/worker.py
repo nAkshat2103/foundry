@@ -13,6 +13,7 @@ from foundry_orchestrator.activities import (
     generate_issue_spec,
     generate_task_plan,
     inventory_github_workspace,
+    map_python_repository,
     prepare_github_workspace,
     record_run_started,
 )
@@ -27,6 +28,7 @@ WORKER_ACTIVITIES = (
     generate_task_plan,
     prepare_github_workspace,
     inventory_github_workspace,
+    map_python_repository,
     execute_sandbox_task,
 )
 

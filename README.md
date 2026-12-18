@@ -14,6 +14,7 @@ The project is under active development. A separate Temporal sandbox-task workfl
 - A Temporal sandbox-task workflow and worker activity that persist task output and latency in PostgreSQL.
 - A shallow cache of each public GitHub repository and a separate `foundry/<run-id>` worktree branch for each run.
 - A bounded inventory of Git-tracked file paths and language counts, returned with the run result and stored in the audit log.
+- A bounded Tree-sitter map of Python classes, functions, and methods with source line ranges and syntax-error flags.
 
 Redis is not part of the local runtime. Private GitHub issues, syntax-aware repository indexing and search, executing planned tasks through the issue workflow, code changes, and pull request creation are not implemented yet.
 
@@ -88,7 +89,7 @@ $run
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/runs/$($run.run_id)"
 ```
 
-The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, workspace metadata, and `result.inventory` (tracked paths with language counts; capped at 2,000 files and 256 KiB of path text). Planner tasks include `target_files`, selected only from a smaller list of Python source/test and root project context paths, capped at 80 paths and 8 KiB. This list supplies file locations only; the planner does not yet inspect file contents or use semantic code search. Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
+The second command can be repeated while the workflow runs. A completed response includes `result.spec`, `result.plan`, workspace metadata, `result.inventory`, and `result.python_map`. The tracked-path inventory is capped at 2,000 files and 256 KiB of path text. The syntax map contains Python classes, functions, methods, and line ranges; it scans at most 100 Python files, 128 KiB per file, and 2 MiB total source bytes. Planner tasks include `target_files`, selected only from a smaller list of Python source/test and root project context paths, capped at 80 paths and 8 KiB. This list supplies file locations only; the planner does not yet inspect file contents or use semantic code search. Foundry creates a shallow repository cache under `data/sandboxes/repositories` and a run-specific Git worktree under `data/sandboxes/workspaces`. The workspace branch is named `foundry/<run-id>`. Live runs make requests to GitHub and Groq and are subject to Groq account limits.
 
 ## Run checks
 

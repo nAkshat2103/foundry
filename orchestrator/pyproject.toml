@@ -11,6 +11,8 @@ dependencies = [
     "pydantic>=2.10,<3",
     "sqlalchemy>=2.0,<3",
     "temporalio>=1.18,<2",
+    "tree-sitter>=0.25,<0.28",
+    "tree-sitter-python>=0.25,<0.26",
 ]
 
 [dependency-groups]

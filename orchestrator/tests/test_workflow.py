@@ -197,6 +197,12 @@ def test_worker_executes_workflow_through_temporal(
                 "commit": "abc123",
             },
             "inventory": inventory.model_dump(mode="json"),
+            "python_map": {
+                "python_file_count": 2,
+                "scanned_file_count": 0,
+                "files": [],
+                "truncated": False,
+            },
         }
         with get_session_factory()() as session:
             run = session.get(RunRecord, run_id)
@@ -212,6 +218,7 @@ def test_worker_executes_workflow_through_temporal(
                 "task_plan_generated",
                 "github_workspace_prepared",
                 "repository_inventory_created",
+                "python_repository_mapped",
             }
             issue_step = next(
                 step for step in steps if step.step_key == "github_issue_fetched"
@@ -248,6 +255,10 @@ def test_worker_executes_workflow_through_temporal(
                 if step.step_key == "repository_inventory_created"
             )
             assert inventory_step.output_data == result["inventory"]
+            python_map_step = next(
+                step for step in steps if step.step_key == "python_repository_mapped"
+            )
+            assert python_map_step.output_data == result["python_map"]
     finally:
         with get_session_factory().begin() as session:
             session.execute(delete(RunRecord).where(RunRecord.id == run_id))

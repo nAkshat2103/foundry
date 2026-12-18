@@ -37,6 +37,14 @@ class FoundryRunWorkflow:
                 args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
                 start_to_close_timeout=timedelta(minutes=2),
             )
+            if workflow.patched("python-repository-map"):
+                python_map = await workflow.execute_activity(
+                    "map_python_repository",
+                    args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
+                    start_to_close_timeout=timedelta(minutes=2),
+                )
+            else:
+                python_map = None
             plan = await workflow.execute_activity(
                 "generate_task_plan",
                 args=[run_id],
@@ -59,9 +67,11 @@ class FoundryRunWorkflow:
                 args=[run_id, cast(dict[str, Any], workspace)["workspace"]],
                 start_to_close_timeout=timedelta(minutes=2),
             )
+            python_map = None
         return {
             "spec": cast(dict[str, Any], spec),
             "plan": cast(dict[str, Any], plan),
             "workspace": cast(dict[str, Any], workspace),
             "inventory": cast(dict[str, Any], inventory),
+            "python_map": cast(dict[str, Any] | None, python_map),
         }
